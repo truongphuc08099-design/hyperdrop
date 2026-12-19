@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: hyperdrop-transfer
+    runtime: python
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws-max-size 16777216
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: MAX_FOLDER_BYTES
+        value: "107374182400"
+      - key: ROOM_TTL_SECONDS
+        value: "1800"
