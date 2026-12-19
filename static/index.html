@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HyperDrop — Truyền File & Thư Mục 100GB Siêu Tốc Không Mất File</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="bg-orb orb-1"></div>
+  <div class="bg-orb orb-2"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">⚡</div>
+      <div>
+        <h1>HyperDrop</h1>
+        <span class="brand-sub">Send Anywhere Riêng Tư • 100GB/Thư Mục • 0% Mất File (Kể Cả 0 KB)</span>
+      </div>
+    </div>
+    <div class="topbar-badges">
+      <span class="pill pill-accent" id="serverStatusBadge">Đang kiểm tra máy chủ...</span>
+      <span class="pill pill-outline">CRC32 Verified</span>
+      <span class="pill pill-outline">P2P + Relay 0-Disk</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Mode switcher (mobile friendly + desktop tabs) -->
+    <nav class="mode-tabs" role="tablist">
+      <button class="tab-btn active" id="tabSend" role="tab" aria-selected="true">
+        <span class="tab-icon">📤</span> Gửi Dữ Liệu (Send)
+      </button>
+      <button class="tab-btn" id="tabReceive" role="tab" aria-selected="false">
+        <span class="tab-icon">📥</span> Nhận Dữ Liệu (Receive)
+      </button>
+    </nav>
+
+    <!-- ===================== SEND PANEL ===================== -->
+    <section class="panel active" id="panelSend">
+      <div class="grid-2">
+        <!-- Left column: Picker & File Queue -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>1. Chọn Thư Mục Hoặc Tệp Cần Gửi</h2>
+              <p class="muted">Hỗ trợ tới <strong>100 GB / thư mục</strong>, giữ nguyên cấu trúc cây thư mục, thư mục rỗng và <strong>mọi tệp 0 KB</strong>.</p>
+            </div>
+          </div>
+
+          <div class="dropzone" id="dropzone">
+            <div class="dropzone-icon">📁</div>
+            <div class="dropzone-title">Kéo thả thư mục hoặc tệp vào đây</div>
+            <div class="dropzone-sub">Đọc trực tiếp từ ổ cứng (không ngốn RAM, không cần nén ZIP trước)</div>
+            <div class="dropzone-actions">
+              <button class="btn btn-primary" id="btnPickFolder" type="button">
+                📂 Chọn Thư Mục (Tối ưu 100GB)
+              </button>
+              <button class="btn btn-secondary" id="btnPickFiles" type="button">
+                📄 Chọn Tệp Lẻ
+              </button>
+              <button class="btn btn-ghost" id="btnClearFiles" type="button" hidden>
+                🗑 Xóa tất cả
+              </button>
+            </div>
+            <!-- Fallback hidden inputs -->
+            <input type="file" id="inputFolderFallback" webkitdirectory directory multiple hidden />
+            <input type="file" id="inputFilesFallback" multiple hidden />
+          </div>
+
+          <div class="scan-banner" id="scanBanner" hidden>
+            <span class="spinner"></span>
+            <span id="scanBannerText">Đang quét nhanh thư mục...</span>
+          </div>
+
+          <!-- Summary Stats -->
+          <div class="stats-strip" id="sendStatsStrip" hidden>
+            <div class="stat-box">
+              <span class="stat-label">Tổng tệp</span>
+              <strong id="sendStatFiles">0</strong>
+            </div>
+            <div class="stat-box stat-highlight">
+              <span class="stat-label">Tệp 0 KB</span>
+              <strong id="sendStatZero">0</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Thư mục</span>
+              <strong id="sendStatDirs">0</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Tổng dung lượng</span>
+              <strong id="sendStatBytes">0 B</strong>
+            </div>
+          </div>
+
+          <!-- Folder 100GB Limit Meters -->
+          <div class="folder-meters" id="folderMeters" hidden></div>
+
+          <!-- File List Preview (virtualized/capped for 50k+ files) -->
+          <div class="file-list-wrap" id="sendFileListWrap" hidden>
+            <div class="file-list-head">
+              <span id="sendFileListTitle">Danh sách tệp</span>
+              <input type="search" id="sendFileSearch" class="search-input" placeholder="Lọc theo tên file / đường dẫn..." />
+            </div>
+            <div class="file-list" id="sendFileList"></div>
+          </div>
+        </div>
+
+        <!-- Right column: Transfer Key, QR, Settings, Live Telemetry -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>2. Tạo Mã Gửi 6 Số & Link Trực Tiếp</h2>
+              <p class="muted">Bên nhận có thể lưu thẳng ra thư mục (không cần ZIP) hoặc tải thành 1 file ZIP64.</p>
+            </div>
+          </div>
+
+          <div class="settings-grid" id="sendOptionsBox">
+            <label class="field">
+              <span>Chế độ đường truyền</span>
+              <select id="transportPref">
+                <option value="auto" selected>🚀 Tự động (Ưu tiên P2P Siêu Tốc → Relay nếu bị chặn)</option>
+                <option value="p2p">⚡ Chỉ P2P Trực Tiếp (LAN/WAN tốc độ tối đa)</option>
+                <option value="relay">🌐 Chuyển Tiếp Không Lưu Đĩa (Xuyên tường lửa/NAT cứng)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Mật khẩu bảo vệ (tùy chọn)</span>
+              <input type="password" id="roomPinInput" maxlength="32" placeholder="Để trống nếu không cần" autocomplete="off" />
+            </label>
+          </div>
+
+          <button class="btn btn-cta btn-full" id="btnCreateRoom" type="button" disabled>
+            ⚡ Tạo Mã Gửi 6 Số Ngay
+          </button>
+
+          <!-- Active Room Box -->
+          <div class="room-box" id="sendRoomBox" hidden>
+            <div class="code-row">
+              <div class="code-display">
+                <span class="code-label">MÃ NHẬN 6 SỐ</span>
+                <div class="code-digits" id="sendCodeDisplay">--- ---</div>
+                <div class="code-actions">
+                  <button class="btn btn-sm btn-secondary" id="btnCopyCode" type="button">📋 Copy Mã</button>
+                  <button class="btn btn-sm btn-secondary" id="btnCopyLink" type="button">🔗 Copy Link</button>
+                  <button class="btn btn-sm btn-danger" id="btnStopRoom" type="button">⏹ Đóng Phiên</button>
+                </div>
+              </div>
+              <div class="qr-box" id="sendQrBox" title="Quét QR để mở trang nhận ngay"></div>
+            </div>
+
+            <div class="share-link-row">
+              <input type="text" id="sendShareLink" readonly />
+            </div>
+
+            <div class="status-banner" id="sendConnectionStatus">
+              <span class="dot dot-wait"></span>
+              <span id="sendConnectionText">Đang chờ người nhận nhập mã...</span>
+              <span class="transport-chip" id="sendTransportChip" hidden></span>
+            </div>
+          </div>
+
+          <!-- Live Transfer Progress (Sender) -->
+          <div class="transfer-box" id="sendTransferBox" hidden>
+            <div class="progress-header">
+              <span id="sendProgressPhase">Đang truyền dữ liệu...</span>
+              <strong id="sendProgressPct">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div class="progress-bar" id="sendProgressBar" style="width: 0%"></div>
+            </div>
+
+            <div class="telemetry-grid">
+              <div class="tele-item">
+                <span>Tốc độ hiện tại</span>
+                <strong id="sendSpeedNow">0 MB/s</strong>
+              </div>
+              <div class="tele-item">
+                <span>Còn lại (ETA)</span>
+                <strong id="sendEta">--:--</strong>
+              </div>
+              <div class="tele-item">
+                <span>Đã xác thực CRC32</span>
+                <strong id="sendVerifiedCount">0 / 0</strong>
+              </div>
+              <div class="tele-item">
+                <span>Tệp 0 KB đã xác thực</span>
+                <strong id="sendVerifiedZero">0 / 0</strong>
+              </div>
+              <div class="tele-item">
+                <span>Đã truyền</span>
+                <strong id="sendBytesMoved">0 B / 0 B</strong>
+              </div>
+              <div class="tele-item">
+                <span>Thử lại / Lỗi</span>
+                <strong id="sendRetryCount">0</strong>
+              </div>
+            </div>
+
+            <div class="current-file-line" id="sendCurrentFile">Đang chuẩn bị...</div>
+
+            <div class="transfer-controls">
+              <button class="btn btn-sm btn-secondary" id="btnSendPause" type="button">⏸ Tạm dừng</button>
+              <button class="btn btn-sm btn-danger" id="btnSendCancel" type="button">✖ Hủy truyền</button>
+            </div>
+          </div>
+
+          <!-- Sender Completion Certificate -->
+          <div class="cert-box" id="sendCertBox" hidden>
+            <div class="cert-icon">✅</div>
+            <div class="cert-body">
+              <h3 id="sendCertTitle">Truyền hoàn tất 100% toàn vẹn!</h3>
+              <p id="sendCertSummary"></p>
+              <div class="cert-actions">
+                <button class="btn btn-sm btn-secondary" id="btnSendDownloadLog" type="button">📄 Tải Biên Bản Kiểm Tra (.json)</button>
+                <button class="btn btn-sm btn-primary" id="btnSendNew" type="button">🔄 Gửi Phiên Mới</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== RECEIVE PANEL ===================== -->
+    <section class="panel" id="panelReceive">
+      <div class="grid-2">
+        <!-- Left column: Enter 6-digit code -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>1. Nhập Mã Nhận 6 Số</h2>
+              <p class="muted">Nhập mã từ người gửi để xem trước danh sách file, tổng dung lượng & chọn kiểu lưu.</p>
+            </div>
+          </div>
+
+          <div class="receive-form">
+            <input
+              type="text"
+              id="receiveCodeInput"
+              class="code-input"
+              inputmode="numeric"
+              maxlength="7"
+              placeholder="000 000"
+              autocomplete="off"
+            />
+            <div id="receivePinWrap" class="field" hidden>
+              <span>Phiên này có mật khẩu bảo vệ</span>
+              <input type="password" id="receivePinInput" placeholder="Nhập mật khẩu..." autocomplete="off" />
+            </div>
+            <button class="btn btn-cta btn-full" id="btnConnectReceive" type="button">
+              🔗 Kết Nối & Kiểm Tra Dữ Liệu
+            </button>
+          </div>
+
+          <div class="status-banner" id="recvConnectionStatus" hidden>
+            <span class="dot dot-wait" id="recvStatusDot"></span>
+            <span id="recvConnectionText">Đang kết nối...</span>
+            <span class="transport-chip" id="recvTransportChip" hidden></span>
+          </div>
+
+          <!-- Manifest Preview before saving -->
+          <div class="manifest-box" id="recvManifestBox" hidden>
+            <h3>📦 Thông Tin Gói Dữ Liệu Sắp Nhận</h3>
+            <div class="stats-strip">
+              <div class="stat-box">
+                <span class="stat-label">Tổng tệp</span>
+                <strong id="recvStatFiles">0</strong>
+              </div>
+              <div class="stat-box stat-highlight">
+                <span class="stat-label">Tệp 0 KB</span>
+                <strong id="recvStatZero">0</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Thư mục</span>
+                <strong id="recvStatDirs">0</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Tổng dung lượng</span>
+                <strong id="recvStatBytes">0 B</strong>
+              </div>
+            </div>
+
+            <div class="save-modes">
+              <p class="save-modes-title">Chọn cách lưu về máy của bạn:</p>
+
+              <button class="mode-card mode-recommended" id="btnRecvSaveFolder" type="button">
+                <div class="mode-card-icon">📂</div>
+                <div class="mode-card-info">
+                  <strong>Lưu thẳng vào Thư Mục (Không cần ZIP — Khuyên dùng cho 100GB)</strong>
+                  <span>Ghi thẳng từng file & thư mục con + file 0 KB ra ổ cứng, 4 luồng song song, không tốn RAM.</span>
+                </div>
+                <span class="mode-tag">Nhanh nhất</span>
+              </button>
+
+              <button class="mode-card" id="btnRecvSaveZip" type="button">
+                <div class="mode-card-icon">🗜️</div>
+                <div class="mode-card-info">
+                  <strong>Lưu thành 1 tệp .ZIP64 (Streaming 100GB)</strong>
+                  <span>Đóng gói ZIP64 Store siêu tốc (0 nén CPU), giữ đủ cây thư mục rỗng và mọi file 0 KB.</span>
+                </div>
+                <span class="mode-tag">ZIP64</span>
+              </button>
+
+              <button class="mode-card" id="btnRecvSaveIndividual" type="button">
+                <div class="mode-card-icon">⬇️</div>
+                <div class="mode-card-info">
+                  <strong>Tải từng tệp qua trình duyệt (Dùng cho điện thoại / file ít)</strong>
+                  <span>Tương thích mọi trình duyệt Safari/Firefox/Mobile.</span>
+                </div>
+              </button>
+
+              <div class="browser-note" id="recvBrowserNote" hidden></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right column: Receiver Live Telemetry & Audit -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>2. Tiến Trình Nhận & Kiểm Tra Toàn Vẹn</h2>
+              <p class="muted">Mọi tệp (kể cả 0 KB) đều được kiểm tra số byte và mã băm <strong>CRC32</strong> trước khi xác nhận.</p>
+            </div>
+          </div>
+
+          <div class="empty-state" id="recvIdleHint">
+            <div class="empty-icon">🛡️</div>
+            <h3>Sẵn sàng nhận dữ liệu</h3>
+            <p>Nhập mã 6 số hoặc mở đường link từ người gửi. Khi dữ liệu lớn (10GB – 100GB), nên dùng <strong>Chrome / Edge trên máy tính</strong> và chọn <strong>Lưu thẳng vào Thư Mục</strong> để ghi thẳng ra ổ cứng tốc độ tối đa.</p>
+          </div>
+
+          <div class="transfer-box" id="recvTransferBox" hidden>
+            <div class="progress-header">
+              <span id="recvProgressPhase">Đang nhận dữ liệu...</span>
+              <strong id="recvProgressPct">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div class="progress-bar progress-bar-green" id="recvProgressBar" style="width: 0%"></div>
+            </div>
+
+            <div class="telemetry-grid">
+              <div class="tele-item">
+                <span>Tốc độ nhận</span>
+                <strong id="recvSpeedNow">0 MB/s</strong>
+              </div>
+              <div class="tele-item">
+                <span>Còn lại (ETA)</span>
+                <strong id="recvEta">--:--</strong>
+              </div>
+              <div class="tele-item">
+                <span>Đã xác thực CRC32</span>
+                <strong id="recvVerifiedCount">0 / 0</strong>
+              </div>
+              <div class="tele-item">
+                <span>Tệp 0 KB đã tạo</span>
+                <strong id="recvVerifiedZero">0 / 0</strong>
+              </div>
+              <div class="tele-item">
+                <span>Đã ghi ổ cứng</span>
+                <strong id="recvBytesMoved">0 B / 0 B</strong>
+              </div>
+              <div class="tele-item">
+                <span>Thư mục đã tạo</span>
+                <strong id="recvDirsCreated">0 / 0</strong>
+              </div>
+            </div>
+
+            <div class="current-file-line" id="recvCurrentFile">Đang chờ gói tin...</div>
+
+            <div class="transfer-controls">
+              <button class="btn btn-sm btn-danger" id="btnRecvCancel" type="button">✖ Hủy nhận</button>
+            </div>
+          </div>
+
+          <!-- Receiver Completion Certificate -->
+          <div class="cert-box" id="recvCertBox" hidden>
+            <div class="cert-icon">🎉</div>
+            <div class="cert-body">
+              <h3 id="recvCertTitle">Nhận hoàn tất 100% — Không thiếu file nào!</h3>
+              <p id="recvCertSummary"></p>
+              <div class="cert-actions">
+                <button class="btn btn-sm btn-secondary" id="btnRecvDownloadLog" type="button">📄 Tải Biên Bản Kiểm Tra (.json)</button>
+                <button class="btn btn-sm btn-primary" id="btnRecvNew" type="button">📥 Nhận Phiên Khác</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Preview of incoming files -->
+          <div class="file-list-wrap" id="recvFileListWrap" hidden>
+            <div class="file-list-head">
+              <span id="recvFileListTitle">Danh sách tệp trong phiên</span>
+              <input type="search" id="recvFileSearch" class="search-input" placeholder="Tìm kiếm tệp..." />
+            </div>
+            <div class="file-list" id="recvFileList"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture Highlights Footer -->
+    <section class="highlights">
+      <div class="hi-card">
+        <strong>⚡ 4 Luồng Song Song + Read-Ahead</strong>
+        <span>Đọc ổ cứng & gửi mạng đồng thời qua 4 WebRTC DataChannels, tối ưu tốc độ tối đa trên LAN (100+ MB/s) & Fiber WAN.</span>
+      </div>
+      <div class="hi-card">
+        <strong>📂 100 GB Không Cần Nén ZIP</strong>
+        <span>Ghi thẳng ra thư mục đích bằng File System Access API — không ngốn RAM, hỗ trợ thêm tùy chọn Streaming ZIP64.</span>
+      </div>
+      <div class="hi-card">
+        <strong>🛡️ Bảo Toàn 100% Kể Cả File 0 KB</strong>
+        <span>Mọi thư mục rỗng & file 0 KB có gói lệnh tạo/xác nhận riêng + kiểm tra CRC32 từng file + tự động gửi lại nếu lỗi.</span>
+      </div>
+      <div class="hi-card">
+        <strong>🌐 Miễn Phí 100% (HF Spaces + Cloudflare)</strong>
+        <span>Server chỉ làm Signaling & Relay luồng RAM 0-disk, chạy 24/7 miễn phí trên Hugging Face Spaces + Cloudflare Worker.</span>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/static/crc32.js"></script>
+  <script src="/static/zip64.js"></script>
+  <script src="/static/qr.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
