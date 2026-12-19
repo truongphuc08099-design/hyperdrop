@@ -11,13 +11,16 @@
   const { renderQrSvg } = window.HyperQR;
 
   const DEFAULT_MAX_FOLDER_BYTES = 100 * 1024 * 1024 * 1024; // 100 GiB
-  const NUM_P2P_DATA_CHANNELS = 4;
-  const DC_LOW_WATER = 2 * 1024 * 1024;   // 2 MB
-  const DC_HIGH_WATER = 8 * 1024 * 1024;  // 8 MB
-  const RELAY_WINDOW_BYTES = 8 * 1024 * 1024; // 8 MB in-flight credit window
-  const RELAY_CREDIT_STEP = 2 * 1024 * 1024;  // Receiver ACKs every 2 MB
-  const RELAY_CHUNK_SIZE = 128 * 1024;        // 128 KB binary WS frames
-  const MANIFEST_SLICE_CHARS = 48000;         // Safe for all SCTP maxMessageSize
+  const NUM_P2P_DATA_CHANNELS = 6;
+  const P2P_TARGET_CHUNK = 65536;             // 64 KB: optimal Chrome/Edge dcsctp throughput without fragmentation stalls
+  const READ_BLOCK_SIZE = 4 * 1024 * 1024;    // 4 MB double-buffered disk read-ahead (64x fewer File IPC calls)
+  const WRITE_COALESCE_BYTES = 4 * 1024 * 1024; // 4 MB coalesced disk writes (64x fewer Chrome Mojo write IPC calls)
+  const DC_LOW_WATER = 4 * 1024 * 1024;       // 4 MB
+  const DC_HIGH_WATER = 12 * 1024 * 1024;     // 12 MB
+  const RELAY_WINDOW_BYTES = 16 * 1024 * 1024; // 16 MB in-flight credit window
+  const RELAY_CREDIT_STEP = 4 * 1024 * 1024;   // Receiver ACKs every 4 MB
+  const RELAY_CHUNK_SIZE = 256 * 1024;         // 256 KB binary WS frames
+  const MANIFEST_SLICE_CHARS = 48000;          // Safe for all SCTP maxMessageSize
   const ZERO_BATCH_SIZE = 50;
   const MAX_FILE_RETRIES = 3;
   const MAX_RENDERED_FILES = 250;
@@ -306,7 +309,22 @@
       }
     }
 
+    _resetPeerConnection() {
+      clearTimeout(this._p2pTimer);
+      if (this.pc) {
+        try { this.pc.close(); } catch {}
+        this.pc = null;
+      }
+      this.ctrlDc = null;
+      this.dataDcs = [];
+      this.readyFired = false;
+      this.mode = null;
+      this._pendingIce = [];
+    }
+
     async _initiateConnection() {
+      this._resetPeerConnection();
+
       if (this.transportPref === "relay") {
         this._sendWsJson({ type: "use_relay", reason: "user_selected_relay" });
         this._activateRelay("user_selected_relay");
@@ -321,7 +339,7 @@
 
       this._createPeerConnection();
 
-      // Create 1 control channel + 4 parallel binary data channels
+      // Create 1 control channel + N parallel binary data channels
       this.ctrlDc = this.pc.createDataChannel("ctrl", { ordered: true });
       this._bindCtrlChannel(this.ctrlDc);
 
@@ -349,6 +367,7 @@
     }
 
     async _handleOffer(sdp) {
+      this._resetPeerConnection();
       if (typeof RTCPeerConnection === "undefined") {
         this._sendWsJson({ type: "use_relay", reason: "no_webrtc" });
         this._activateRelay("no_webrtc");
@@ -430,10 +449,30 @@
         clearTimeout(this._p2pTimer);
         this.mode = "p2p";
         this.readyFired = true;
-        // Dynamically tune chunk size to SCTP maxMessageSize (safe for Chrome/Edge/Firefox/Safari)
+        // 64 KB is the sweet spot for Chrome/Edge dcsctp (avoids >64KB SCTP fragmentation stalls)
         const sctpMax = (this.pc && this.pc.sctp && this.pc.sctp.maxMessageSize) || 65536;
-        this.chunkSize = Math.min(196608, Math.max(16384, sctpMax - 2048));
+        this.chunkSize = Math.min(P2P_TARGET_CHUNK, Math.max(16384, sctpMax - 1024));
         if (this.onReady) this.onReady({ mode: "p2p", channels: openDataCount, chunkSize: this.chunkSize });
+      }
+    }
+
+    async detectP2PPath() {
+      if (!this.pc || this.mode !== "p2p") return null;
+      try {
+        const stats = await this.pc.getStats();
+        let activePair = null;
+        stats.forEach((r) => {
+          if (r.type === "candidate-pair" && (r.state === "succeeded" || r.nominated)) {
+            activePair = r;
+          }
+        });
+        if (!activePair) return null;
+        const local = stats.get(activePair.localCandidateId);
+        const remote = stats.get(activePair.remoteCandidateId);
+        const isLan = local && remote && local.candidateType === "host" && remote.candidateType === "host";
+        return isLan ? "LAN" : "WAN";
+      } catch {
+        return null;
       }
     }
 
@@ -497,7 +536,7 @@
               } else if (dc.bufferedAmount <= DC_LOW_WATER) {
                 onLow();
               }
-            }, 40);
+            }, 10);
           });
         }
         dc.send(frameUint8);
@@ -924,6 +963,16 @@
           $("sendTransportChip").hidden = false;
           setSenderStatus("ok", "Đã kết nối người nhận! Đang gửi danh mục tệp (Manifest)...");
           sendChunkedManifest();
+          if (mode === "p2p") {
+            sender.transport.detectP2PPath().then((kind) => {
+              if (kind && sender.transport && sender.transport.mode === "p2p") {
+                $("sendTransportChip").textContent =
+                  kind === "LAN"
+                    ? `⚡ P2P LAN Nội Bộ (${channels} luồng • ${Math.round(chunkSize / 1024)}KB)`
+                    : `🌐 P2P Internet (${channels} luồng • ${Math.round(chunkSize / 1024)}KB)`;
+              }
+            });
+          }
         },
         onControl: (msg) => handleSenderControl(msg),
         onClose: (reason) => {
@@ -970,6 +1019,11 @@
 
   async function handleSenderControl(msg) {
     switch (msg.type) {
+      case "REQUEST_MANIFEST":
+        if (!sender.transferring) {
+          sendChunkedManifest();
+        }
+        return;
       case "START_TRANSFER":
         if (!sender.transferring) {
           const concurrency = Math.max(1, Math.min(NUM_P2P_DATA_CHANNELS, msg.concurrency || 1));
@@ -1116,29 +1170,38 @@
 
           $("sendCurrentFile").textContent = `Đang gửi: ${item.relativePath} (${formatBytes(item.size)})`;
 
-          // 2. Double-buffered streaming read-ahead + incremental CRC32
+          // 2. Turbo 4 MB double-buffered disk read-ahead + 64 KB SCTP streaming + incremental CRC32
           const hasher = new CRC32Hasher();
-          let offset = 0;
+          let blockOffset = 0;
           const total = item.size;
-          let nextSlicePromise = item.file.slice(0, Math.min(chunkSize, total)).arrayBuffer();
+          let nextBlockPromise = item.file.slice(0, Math.min(READ_BLOCK_SIZE, total)).arrayBuffer();
 
-          while (offset < total && !sender.cancelled) {
+          while (blockOffset < total && !sender.cancelled) {
             await waitWhilePaused();
-            const buf = await nextSlicePromise;
-            const curOffset = offset;
-            const curLen = buf.byteLength;
-            offset += curLen;
+            const blockBuf = await nextBlockPromise;
+            const curBlockStart = blockOffset;
+            const curBlockLen = blockBuf.byteLength;
+            blockOffset += curBlockLen;
 
-            // Immediately kick off next disk read while we send current chunk!
-            if (offset < total) {
-              nextSlicePromise = item.file.slice(offset, Math.min(offset + chunkSize, total)).arrayBuffer();
+            // Immediately start reading NEXT 4 MB block from SSD while we stream current 4 MB over network!
+            if (blockOffset < total) {
+              nextBlockPromise = item.file
+                .slice(blockOffset, Math.min(blockOffset + READ_BLOCK_SIZE, total))
+                .arrayBuffer();
             }
 
-            const u8 = new Uint8Array(buf);
-            hasher.update(u8);
-            const frame = packDataFrame(item.id, curOffset, u8);
-            await sender.transport.sendBinary(workerIdx, frame);
-            sender.bytesSent += curLen;
+            const blockU8 = new Uint8Array(blockBuf);
+            hasher.update(blockU8);
+
+            // Slice 4 MB block into optimal chunkSize frames (64 KB P2P / 256 KB Relay)
+            for (let sub = 0; sub < curBlockLen && !sender.cancelled; sub += chunkSize) {
+              if (sender.paused) await waitWhilePaused();
+              const end = Math.min(sub + chunkSize, curBlockLen);
+              const sliceView = blockU8.subarray(sub, end);
+              const frame = packDataFrame(item.id, curBlockStart + sub, sliceView);
+              await sender.transport.sendBinary(workerIdx, frame);
+              sender.bytesSent += end - sub;
+            }
           }
 
           if (sender.cancelled) return;
@@ -1386,6 +1449,19 @@
           $("recvTransportChip").textContent = label;
           $("recvTransportChip").hidden = false;
           setRecvStatus("ok", "Đã kết nối người gửi! Đang tải danh sách tệp...");
+          if (!receiver.manifest) {
+            receiver.transport.sendControl({ type: "REQUEST_MANIFEST" });
+          }
+          if (mode === "p2p") {
+            receiver.transport.detectP2PPath().then((kind) => {
+              if (kind && receiver.transport && receiver.transport.mode === "p2p") {
+                $("recvTransportChip").textContent =
+                  kind === "LAN"
+                    ? `⚡ P2P LAN Nội Bộ (${channels} luồng • ${Math.round(chunkSize / 1024)}KB)`
+                    : `🌐 P2P Internet (${channels} luồng • ${Math.round(chunkSize / 1024)}KB)`;
+              }
+            });
+          }
         },
         onControl: (msg) => handleReceiverControl(msg),
         onBinary: (buf) => handleReceiverBinary(buf),
@@ -1714,6 +1790,34 @@
     receiver.transport.sendControl({ type: "ZERO_FILE_BATCH_ACK", results });
   }
 
+  async function flushReceiverWriteBuffer(state) {
+    if (!state.pendingParts || state.pendingParts.length === 0) return;
+    const parts = state.pendingParts;
+    const totalLen = state.pendingBytes;
+    state.pendingParts = [];
+    state.pendingBytes = 0;
+
+    let merged;
+    if (parts.length === 1) {
+      merged = parts[0];
+    } else {
+      merged = new Uint8Array(totalLen);
+      let pos = 0;
+      for (const p of parts) {
+        merged.set(p, pos);
+        pos += p.byteLength;
+      }
+    }
+
+    if (receiver.saveMode === "folder") {
+      await state.writable.write(merged);
+    } else if (receiver.saveMode === "zip64") {
+      await receiver.zipWriter.writeFileChunk(merged);
+    } else {
+      state.chunks.push(merged);
+    }
+  }
+
   async function handleReceiverFileStart(msg) {
     try {
       let resolveAllBytes = null;
@@ -1730,6 +1834,8 @@
         receivedBytes: 0,
         writable: null,
         chunks: null,
+        pendingParts: [],
+        pendingBytes: 0,
         writeChain: Promise.resolve(),
         allBytesPromise,
         resolveAllBytes,
@@ -1775,15 +1881,15 @@
         return;
       }
       state.hasher.update(chunkCopy);
-      if (receiver.saveMode === "folder") {
-        await state.writable.write(chunkCopy);
-      } else if (receiver.saveMode === "zip64") {
-        await receiver.zipWriter.writeFileChunk(chunkCopy);
-      } else {
-        state.chunks.push(chunkCopy);
-      }
+      state.pendingParts.push(chunkCopy);
+      state.pendingBytes += chunkCopy.byteLength;
       state.receivedBytes += chunkCopy.byteLength;
       receiver.bytesReceived += chunkCopy.byteLength;
+
+      // Coalesce into 4 MB disk writes (massive speedup on Windows Chrome FileSystemWritableFileStream!)
+      if (state.pendingBytes >= WRITE_COALESCE_BYTES || state.receivedBytes >= state.size) {
+        await flushReceiverWriteBuffer(state);
+      }
       if (state.receivedBytes >= state.size && state.resolveAllBytes) {
         state.resolveAllBytes();
       }
@@ -1805,10 +1911,11 @@
       if (!state.error && state.receivedBytes < msg.size) {
         await Promise.race([
           state.allBytesPromise,
-          new Promise((resolve) => setTimeout(resolve, 60000)),
+          new Promise((resolve) => setTimeout(resolve, 180000)),
         ]);
       }
       await state.writeChain;
+      await flushReceiverWriteBuffer(state);
 
       if (receiver.saveMode === "folder" && state.writable) {
         await state.writable.close();
